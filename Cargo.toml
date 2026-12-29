@@ -1,0 +1,26 @@
+[package]
+name = "sekme"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "macOS için pencere önizlemeli ⌘+Tab değiştirici"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/Nacnus/sekme"
+publish = false
+
+[dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-application-services = "0.3"
+block2 = "0.6"
+dispatch2 = "0.3"
+libc = "0.2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

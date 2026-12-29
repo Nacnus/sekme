@@ -1,0 +1,21 @@
+SEKME: İLK AÇILIŞ
+
+1. Sekme'yi Applications (Uygulamalar) klasörüne sürükleyin ve oradan açın.
+
+2. macOS, geliştiriciyi doğrulayamadığını söyleyip uygulamayı açmaz.
+   "Bitti"ye basın, sonra Sistem Ayarları > Gizlilik ve Güvenlik sayfasının
+   altındaki "Yine de Aç" düğmesine tıklayın. Bu yalnızca ilk açılışta gerekir.
+
+3. İstendiğinde Erişilebilirlik iznini verin (gerekli). Pencere önizlemeleri
+   için Ekran Kaydı iznini de verebilirsiniz (isteğe bağlı).
+
+Artık Command + Tab pencereler arasında geçer. Sekme'nin Dock simgesi yoktur;
+menü çubuğunda durur.
+
+
+SEKME: FIRST LAUNCH
+
+1. Drag Sekme to Applications and open it from there.
+2. macOS will say it cannot verify the developer. Click Done, then go to
+   System Settings > Privacy & Security and click "Open Anyway" (first time only).
+3. Grant Accessibility (required) and Screen Recording (optional, for previews).
