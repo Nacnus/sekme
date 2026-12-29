@@ -164,7 +164,7 @@ pub fn thumbnail_ready(id: u32, image: CFRetained<CGImage>) {
 pub fn window_focused(pid: i32, id: u32) {
     // Arka plandaki uygulamaların kendi iç odak değişimleri sırayı bozmasın.
     if front_pid() == Some(pid) {
-        with(|c| c.recency.focused(id, Instant::now()));
+        with(|c| c.recency.focused(id, pid, Instant::now()));
     }
 }
 

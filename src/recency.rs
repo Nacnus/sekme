@@ -29,19 +29,27 @@ struct Chosen {
     passing: Vec<i32>,
 }
 
+impl Chosen {
+    /// Bu uygulama geçiş sırasında önde görünebilir mi?
+    fn expects(&self, pid: i32) -> bool {
+        pid == self.pid || self.passing.contains(&pid)
+    }
+}
+
 impl Recency {
     /// macOS odağın bu pencereye geçtiğini bildirdi.
-    pub fn focused(&mut self, id: u32, now: Instant) {
+    pub fn focused(&mut self, id: u32, pid: i32, now: Instant) {
         self.settle(now);
         // Aynı pencere için yinelenen bildirim süreyi baştan başlatmasın.
         if self.pending.is_some_and(|(pending, _)| pending == id) {
             return;
         }
-        // Geçiş sürerken bildirilen başka pencere ara adım da olabilir, kullanıcının
-        // hemen ardından tıkladığı pencere de. Süresi geçişin sonunda başlar; ara
-        // adımsa o zamana dek seçilen pencerenin bildirimi onun yerini alır.
+        // Geçişe karışan uygulamaların bildirdiği başka pencere ara adım da olabilir,
+        // kullanıcının hemen ardından tıkladığı pencere de. Süresi geçişin sonunda
+        // başlar; ara adımsa o zamana dek seçilen pencerenin bildirimi onun yerini
+        // alır. İlgisiz bir uygulamanın penceresi ara adım sayılmaz.
         let since = match &self.chosen {
-            Some(c) if c.id != id => now.max(c.at + SETTLE),
+            Some(c) if c.id != id && c.expects(pid) => now.max(c.at + SETTLE),
             _ => now,
         };
         self.pending = Some((id, since));
@@ -68,7 +76,7 @@ impl Recency {
         self.chosen
             .as_ref()
             .filter(|c| now.saturating_duration_since(c.at) < SETTLE)
-            .filter(|c| front_pid.is_none_or(|f| f == c.pid || c.passing.contains(&f)))
+            .filter(|c| front_pid.is_none_or(|f| c.expects(f)))
             .map(|c| (c.id, c.pid))
     }
 
@@ -147,8 +155,8 @@ mod tests {
         let t = Instant::now();
         let mut r = Recency { order: vec![3, 2, 1], ..Recency::default() };
         r.chose(2, CHROME, Some(OTHER), t);
-        r.focused(1, ms(t, 40));
-        r.focused(2, ms(t, 90));
+        r.focused(1, CHROME, ms(t, 40));
+        r.focused(2, CHROME, ms(t, 90));
         r.settle(ms(t, 2000));
         assert_eq!(order(&mut r, &[1, 2, 3]), [2, 3, 1]);
     }
@@ -157,13 +165,13 @@ mod tests {
     fn clicking_a_window_skips_the_one_that_flashed_by() {
         let t = Instant::now();
         let mut r = Recency { order: vec![3, 2, 1], ..Recency::default() };
-        r.focused(1, t);
-        r.focused(2, ms(t, 50));
+        r.focused(1, CHROME, t);
+        r.focused(2, CHROME, ms(t, 50));
         r.settle(ms(t, 400));
         assert_eq!(order(&mut r, &[1, 2, 3]), [2, 3, 1]);
         // Üzerinde durulan pencere ise, ardından başkasına geçilse de sıraya girer.
-        r.focused(1, ms(t, 1000));
-        r.focused(3, ms(t, 5000));
+        r.focused(1, CHROME, ms(t, 1000));
+        r.focused(3, OTHER, ms(t, 5000));
         r.settle(ms(t, 9000));
         assert_eq!(order(&mut r, &[1, 2, 3]), [3, 1, 2]);
     }
@@ -175,7 +183,7 @@ mod tests {
         for (i, expected) in [[2, 1, 3], [1, 2, 3], [2, 1, 3]].into_iter().enumerate() {
             let now = ms(t, 3000 * i as u64);
             r.chose(expected[0], CHROME, Some(CHROME), now);
-            r.focused(expected[0], ms(now, 60));
+            r.focused(expected[0], CHROME, ms(now, 60));
             r.settle(ms(now, 1000));
             assert_eq!(order(&mut r, &[1, 2, 3]), expected);
         }
@@ -185,8 +193,8 @@ mod tests {
     fn repeated_announcements_do_not_restart_the_clock() {
         let t = Instant::now();
         let mut r = Recency { order: vec![1, 2], ..Recency::default() };
-        r.focused(2, t);
-        r.focused(2, ms(t, 150));
+        r.focused(2, CHROME, t);
+        r.focused(2, CHROME, ms(t, 150));
         r.settle(ms(t, 250));
         assert_eq!(r.latest(), Some(2));
     }
@@ -211,11 +219,24 @@ mod tests {
         let t = Instant::now();
         let mut r = Recency { order: vec![1, 2, 3, 4], ..Recency::default() };
         r.chose(2, CHROME, Some(OTHER), t);
-        r.focused(2, ms(t, 60));
-        r.focused(3, ms(t, 400));
-        r.focused(4, ms(t, 60_000));
+        r.focused(2, CHROME, ms(t, 60));
+        r.focused(3, OTHER, ms(t, 400));
+        r.focused(4, THIRD, ms(t, 60_000));
         r.settle(ms(t, 61_000));
         assert_eq!(order(&mut r, &[1, 2, 3, 4]), [4, 3, 2, 1]);
+    }
+
+    /// 2 seçildikten hemen sonra ilgisiz bir uygulamadaki 4'e tıklanıp orada kısa süre
+    /// duruluyor, geçiş süresi dolar dolmaz da 3'e geçiliyor.
+    #[test]
+    fn unrelated_app_clicked_right_after_a_choice_needs_no_extra_time() {
+        let t = Instant::now();
+        let mut r = Recency { order: vec![1, 2, 3, 4], ..Recency::default() };
+        r.chose(2, CHROME, Some(OTHER), t);
+        r.focused(4, THIRD, ms(t, 150));
+        r.focused(3, OTHER, ms(t, 750));
+        r.settle(ms(t, 2000));
+        assert_eq!(order(&mut r, &[1, 2, 3, 4]), [3, 4, 2, 1]);
     }
 
     #[test]
@@ -223,8 +244,8 @@ mod tests {
         let t = Instant::now();
         let mut r = Recency { order: vec![1, 2, 3], ..Recency::default() };
         r.chose(2, CHROME, Some(OTHER), t);
-        r.focused(9, ms(t, 500));
-        r.focused(1, ms(t, 60_000));
+        r.focused(9, CHROME, ms(t, 500));
+        r.focused(1, CHROME, ms(t, 60_000));
         r.settle(ms(t, 61_000));
         assert_eq!(order(&mut r, &[1, 2, 3, 9]), [1, 9, 2, 3]);
     }
@@ -252,7 +273,7 @@ mod tests {
         let t = Instant::now();
         let mut r = Recency { order: vec![1, 2], ..Recency::default() };
         assert_eq!(r.latest(), Some(1));
-        r.focused(2, t);
+        r.focused(2, CHROME, t);
         assert_eq!(r.latest(), Some(2));
     }
 }

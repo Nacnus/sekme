@@ -258,7 +258,9 @@ pub fn list(recency: &mut Recency, front_pid: Option<i32>) -> (Vec<Window>, Curr
     recency.retain_alive(&alive);
     recency.settle(now);
     if let Some((id, pid)) = recency.settling(front_pid, now) {
-        // Geçiş sürerken sıra zaten doğru; eski öndeki pencere başa alınmasın.
+        // Geçiş sürerken eski öndeki pencere değil, seçilen pencere başta durur;
+        // o arada araya başka bir pencere girmiş olabilir.
+        recency.touch(id);
         recency.sort(&mut out, |w| w.id);
         return (out, Current { pid: Some(pid), window: Some(id) });
     }
