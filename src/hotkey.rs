@@ -7,7 +7,7 @@
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::{Mutex, MutexGuard};
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::SeqCst};
 
 use dispatch2::DispatchQueue;
 use objc2_core_foundation::{CFMachPort, CFRetained, CFRunLoop, CFRunLoopSource, kCFRunLoopCommonModes,
@@ -31,7 +31,41 @@ pub enum Command {
     Key(u16),
 }
 
-/// "⌘ + Tab'ın üstündeki tuş" kısayolu açık mı?
+/// Kısayolda kullanılabilen değiştirici tuşlar; kümeleri bit maskesiyle tutulur.
+pub mod modifier {
+    pub const COMMAND: u8 = 1;
+    pub const OPTION: u8 = 2;
+    pub const CONTROL: u8 = 4;
+    pub const ALL: [(u8, &str, &str); 3] =
+        [(COMMAND, "⌘", "Command"), (OPTION, "⌥", "Option"), (CONTROL, "⌃", "Control")];
+
+    /// Kayıtlı tercihten geçerli bir küme: tanınmayan bitler atılır, boşsa ⌘ kalır.
+    pub fn from_saved(saved: isize) -> u8 {
+        match saved as u8 & (COMMAND | OPTION | CONTROL) {
+            0 => COMMAND,
+            set => set,
+        }
+    }
+
+    /// Tuşu kümeye ekler veya çıkarır; son kalan tuş çıkarılamaz.
+    pub fn toggled(set: u8, modifier: u8) -> u8 {
+        match set ^ modifier {
+            0 => set,
+            changed => changed,
+        }
+    }
+
+    /// Kümedekilerden "Tab'ın üstündeki tuş" ile de açabilenler. ⌥ ile o tuş yazı
+    /// yazar (Türkçe Q'da "<" veya "|"), bu yüzden ona dokunulmaz.
+    pub fn for_same_app(set: u8) -> u8 {
+        set & !OPTION
+    }
+}
+
+/// Tab ile paneli açan değiştirici tuşlar.
+pub static MODIFIERS: AtomicU8 = AtomicU8::new(modifier::COMMAND);
+
+/// "Tab'ın üstündeki tuş" kısayolu açık mı?
 pub static SAME_APP_ENABLED: AtomicBool = AtomicBool::new(false);
 
 mod key {
@@ -57,11 +91,11 @@ enum Kind {
 struct Input {
     kind: Kind,
     code: u16,
-    /// ⌘ basılı mı?
-    command: bool,
+    /// Basılı olan ⌘, ⌥ ve ⌃ tuşları.
+    held: u8,
+    /// Kullanıcının kısayol için seçtiği tuşlar.
+    enabled: u8,
     shift: bool,
-    /// ⌥ veya ⌃ basılı: bu bizim kısayolumuz değil.
-    other: bool,
     repeat: bool,
     /// "Aynı uygulama" tuşu (özellik kapalıysa hep `false`).
     same_app: bool,
@@ -69,7 +103,9 @@ struct Input {
 
 #[derive(Default)]
 struct Machine {
-    active: bool,
+    /// Açık oturumu başlatan değiştirici tuş; bırakılınca seçim onaylanır.
+    /// Oturum yoksa `None`.
+    opener: Option<u8>,
     /// Son açılan oturumun numarası.
     session: u64,
     /// Yuttuğumuz tuş basışları: yalnızca bunların bırakılması da yutulur, böylece
@@ -80,11 +116,12 @@ struct Machine {
 impl Machine {
     /// Olayın karşılığı olan komut ve olayın yutulup yutulmayacağı.
     fn handle(&mut self, e: Input) -> (Option<Command>, bool) {
+        let released = self.opener.is_some_and(|opener| e.held & opener == 0);
         let bit = 1u128.checked_shl(e.code.into()).unwrap_or(0);
         match e.kind {
             Kind::Flags => {
-                if self.active && !e.command {
-                    self.active = false;
+                if released {
+                    self.opener = None;
                     return (Some(Command::Confirm), false);
                 }
                 (None, false)
@@ -96,18 +133,21 @@ impl Machine {
             }
             Kind::Down => {
                 // Oturumu bitiren tuş hâlâ basılı: tekrarları yeni odaklanan pencereye gitmesin.
-                if e.repeat && !self.active && self.swallowed & bit != 0 {
+                if e.repeat && self.opener.is_none() && self.swallowed & bit != 0 {
                     return (None, true);
                 }
-                // ⌘'un bırakıldığını kaçırmışız (ör. ekran kilidi). Yazılanlar "çık",
+                // Tuşun bırakıldığını kaçırmışız (ör. ekran kilidi). Yazılanlar "çık",
                 // "kapat" gibi komutlara dönüşmesin.
-                if self.active && !e.command {
-                    self.active = false;
+                if released {
+                    self.opener = None;
                     self.swallowed &= !bit;
                     return (Some(Command::Cancel), false);
                 }
-                let command = if self.active { self.navigate(e) } else { self.open(e) };
-                let swallow = self.active || command.is_some();
+                let command = match self.opener {
+                    Some(opener) => self.navigate(e, opener),
+                    None => self.open(e),
+                };
+                let swallow = self.opener.is_some() || command.is_some();
                 if swallow {
                     self.swallowed |= bit;
                 } else {
@@ -119,15 +159,18 @@ impl Machine {
     }
 
     fn open(&mut self, e: Input) -> Option<Command> {
-        if !e.command || e.other || !(e.code == key::TAB || e.same_app) {
+        let openers = if e.same_app { modifier::for_same_app(e.enabled) } else { e.enabled };
+        // Başka bir değiştirici de basılıysa bu bizim kısayolumuz değildir.
+        let ours = e.held.is_power_of_two() && e.held & openers != 0;
+        if !ours || !(e.code == key::TAB || e.same_app) {
             return None;
         }
-        self.active = true;
+        self.opener = Some(e.held);
         self.session += 1;
         Some(Command::Open { reverse: e.shift, same_app: e.same_app, session: self.session })
     }
 
-    fn navigate(&mut self, e: Input) -> Option<Command> {
+    fn navigate(&mut self, e: Input, opener: u8) -> Option<Command> {
         let step = |reverse| Some(Command::Step { reverse, repeat: e.repeat });
         match e.code {
             _ if e.same_app => step(e.shift),
@@ -136,15 +179,15 @@ impl Machine {
             key::RIGHT => step(false),
             key::UP | key::DOWN => Some(Command::Row { down: e.code == key::DOWN }),
             key::ESCAPE => {
-                self.active = false;
+                self.opener = None;
                 Some(Command::Cancel)
             }
             key::RETURN | key::ENTER | key::SPACE => {
-                self.active = false;
+                self.opener = None;
                 Some(Command::Confirm)
             }
             // ⌃⌘Q (ekranı kilitle) gibi kısayollar panel komutu değildir.
-            _ if e.repeat || e.other => None,
+            _ if e.repeat || e.held != opener => None,
             code => Some(Command::Key(code)),
         }
     }
@@ -158,7 +201,7 @@ struct Source(CFRetained<CFRunLoopSource>);
 // Kurulduktan sonra yalnızca dinleyici thread'inde kullanılır.
 unsafe impl Send for Source {}
 
-static MACHINE: Mutex<Machine> = Mutex::new(Machine { active: false, session: 0, swallowed: 0 });
+static MACHINE: Mutex<Machine> = Mutex::new(Machine { opener: None, session: 0, swallowed: 0 });
 static TAP: Mutex<Option<Port>> = Mutex::new(None);
 
 fn machine() -> MutexGuard<'static, Machine> {
@@ -174,16 +217,27 @@ fn tap() -> MutexGuard<'static, Option<Port>> {
 pub fn end(session: u64) {
     let mut machine = machine();
     if machine.session == session {
-        machine.active = false;
+        machine.opener = None;
     }
 }
 
-/// Oturum açık göründüğü hâlde ⌘ basılı değilse oturumun numarası.
+/// Oturum açık göründüğü hâlde onu açan tuş basılı değilse oturumun numarası.
 pub fn stale_session() -> Option<u64> {
     let machine = machine();
-    let held = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState)
-        .contains(CGEventFlags::MaskCommand);
-    (machine.active && !held).then_some(machine.session)
+    let held = held(CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState));
+    machine.opener.is_some_and(|opener| held & opener == 0).then_some(machine.session)
+}
+
+/// Olay bayraklarındaki ⌘, ⌥ ve ⌃ tuşları.
+fn held(flags: CGEventFlags) -> u8 {
+    [
+        (CGEventFlags::MaskCommand, modifier::COMMAND),
+        (CGEventFlags::MaskAlternate, modifier::OPTION),
+        (CGEventFlags::MaskControl, modifier::CONTROL),
+    ]
+    .into_iter()
+    .filter(|(mask, _)| flags.contains(*mask))
+    .fold(0, |set, (_, modifier)| set | modifier)
 }
 
 /// Dinleyicinin çalışmasını sağlar: yoksa kurar, macOS kapattıysa yeniden açar.
@@ -238,7 +292,7 @@ pub fn ensure_running() -> bool {
 /// İzin geri alındığında dinleyici açık kalırsa macOS tuşları bekletebilir.
 pub fn stop() {
     remove(&mut tap());
-    machine().active = false;
+    machine().opener = None;
 }
 
 fn remove(slot: &mut Option<Port>) {
@@ -263,7 +317,7 @@ unsafe extern "C-unwind" fn callback(
         CGEventType::KeyUp => (Kind::Up, CGEvent::flags(ev)),
         CGEventType::FlagsChanged => (Kind::Flags, CGEvent::flags(ev)),
         CGEventType::TapDisabledByTimeout => {
-            // Bu arada ⌘ bırakılmış olabilir; olayı kaçırdıysak durumu tazele.
+            // Bu arada tuş bırakılmış olabilir; olayı kaçırdıysak durumu tazele.
             if let Some(port) = &*tap() {
                 CGEvent::tap_enable(&port.0, true);
             }
@@ -273,15 +327,15 @@ unsafe extern "C-unwind" fn callback(
     };
     let field = |f| CGEvent::integer_value_field(ev, f);
     let code = if kind == Kind::Flags { 0 } else { field(CGEventField::KeyboardEventKeycode) as u16 };
-    let held = flags.contains(CGEventFlags::MaskCommand);
+    let held = held(flags);
     let input = Input {
         kind,
         code,
-        command: held,
+        held,
+        enabled: MODIFIERS.load(SeqCst),
         shift: flags.contains(CGEventFlags::MaskShift),
-        other: flags.intersects(CGEventFlags::MaskAlternate | CGEventFlags::MaskControl),
         repeat: kind == Kind::Down && field(CGEventField::KeyboardEventAutorepeat) != 0,
-        same_app: held
+        same_app: held != 0
             && SAME_APP_ENABLED.load(SeqCst)
             && is_key_above_tab(code, || field(CGEventField::KeyboardEventKeyboardType)),
     };
@@ -307,10 +361,13 @@ fn is_key_above_tab(code: u16, keyboard_type: impl Fn() -> i64) -> bool {
 mod tests {
     use super::*;
 
+    use super::modifier::{COMMAND, CONTROL, OPTION};
+
     const A: u16 = 0;
 
     fn input(kind: Kind, code: u16, command: bool) -> Input {
-        Input { kind, code, command, shift: false, other: false, repeat: false, same_app: false }
+        let held = if command { COMMAND } else { 0 };
+        Input { kind, code, held, enabled: COMMAND, shift: false, repeat: false, same_app: false }
     }
     fn down(code: u16) -> Input {
         input(Kind::Down, code, true)
@@ -332,7 +389,7 @@ mod tests {
         assert_eq!(m.handle(input(Kind::Flags, 0, false)), (Some(Command::Confirm), false));
         // ⌘, Tab'dan önce bırakıldı: Tab'ın bırakılması da uygulamaya gitmemeli.
         assert_eq!(m.handle(input(Kind::Up, key::TAB, false)), (None, true));
-        assert!(!m.active);
+        assert_eq!(m.opener, None);
     }
 
     #[test]
@@ -343,7 +400,7 @@ mod tests {
             assert_eq!(m.handle(input(Kind::Up, A, command)), (None, false));
         }
         assert_eq!(m.handle(input(Kind::Down, key::TAB, false)), (None, false));
-        assert_eq!(m.handle(Input { other: true, ..down(key::TAB) }), (None, false));
+        assert_eq!(m.handle(Input { held: COMMAND | OPTION, ..down(key::TAB) }), (None, false));
     }
 
     #[test]
@@ -396,6 +453,72 @@ mod tests {
         m.handle(down(key::TAB));
         assert_eq!(m.handle(down(13)), (Some(Command::Key(13)), true));
         assert_eq!(m.handle(Input { repeat: true, ..down(13) }), (None, true));
-        assert_eq!(m.handle(Input { other: true, ..down(12) }), (None, true));
+        assert_eq!(m.handle(Input { held: COMMAND | CONTROL, ..down(12) }), (None, true));
+    }
+
+    #[test]
+    fn only_the_chosen_modifiers_open() {
+        for (enabled, held, opens) in [
+            (COMMAND, COMMAND, true),
+            (COMMAND, OPTION, false),
+            (OPTION, OPTION, true),
+            (OPTION, COMMAND, false),
+            (CONTROL, CONTROL, true),
+            (COMMAND | OPTION, OPTION, true),
+            (COMMAND | OPTION, COMMAND, true),
+            (COMMAND | OPTION, COMMAND | OPTION, false),
+        ] {
+            let mut m = Machine::default();
+            let (command, swallowed) = m.handle(Input { enabled, held, ..down(key::TAB) });
+            assert_eq!((command.is_some(), swallowed), (opens, opens), "{enabled} {held}");
+        }
+    }
+
+    #[test]
+    fn releasing_the_modifier_that_opened_confirms() {
+        let with = |kind, code, held| Input {
+            held,
+            enabled: COMMAND | OPTION,
+            ..input(kind, code, false)
+        };
+        let mut m = Machine::default();
+        m.handle(with(Kind::Down, key::TAB, OPTION));
+        // Harfler ⌥ ile de çalışır, araya giren ⌘ oturumu etkilemez.
+        assert_eq!(m.handle(with(Kind::Down, 13, OPTION)), (Some(Command::Key(13)), true));
+        assert_eq!(m.handle(with(Kind::Flags, 0, OPTION | COMMAND)), (None, false));
+        assert_eq!(m.handle(with(Kind::Down, 12, OPTION | COMMAND)), (None, true));
+        assert_eq!(m.handle(with(Kind::Flags, 0, COMMAND)), (Some(Command::Confirm), false));
+    }
+
+    #[test]
+    fn option_with_the_key_above_tab_still_types() {
+        let above = |held| Input {
+            held,
+            enabled: COMMAND | OPTION | CONTROL,
+            same_app: true,
+            ..down(50)
+        };
+        assert_eq!(Machine::default().handle(above(OPTION)), (None, false));
+        for held in [COMMAND, CONTROL] {
+            assert!(Machine::default().handle(above(held)).1);
+        }
+        // Panel ⌥ + Tab ile açıldıktan sonra o tuş da pencereler arasında gezdirir.
+        let mut m = Machine::default();
+        m.handle(Input { same_app: false, code: key::TAB, ..above(OPTION) });
+        assert_eq!(
+            m.handle(above(OPTION)),
+            (Some(Command::Step { reverse: false, repeat: false }), true)
+        );
+    }
+
+    #[test]
+    fn at_least_one_modifier_stays_chosen() {
+        assert_eq!(modifier::toggled(COMMAND, OPTION), COMMAND | OPTION);
+        assert_eq!(modifier::toggled(COMMAND | OPTION, COMMAND), OPTION);
+        assert_eq!(modifier::toggled(OPTION, OPTION), OPTION);
+        assert_eq!(modifier::from_saved(0), COMMAND);
+        assert_eq!(modifier::from_saved(8), COMMAND);
+        assert_eq!(modifier::from_saved(-1), COMMAND | OPTION | CONTROL);
+        assert_eq!(modifier::from_saved(6), OPTION | CONTROL);
     }
 }

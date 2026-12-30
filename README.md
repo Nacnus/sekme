@@ -3,8 +3,9 @@
 macOS için Rust ile yazılmış, AltTab benzeri pencere değiştirici. Uygulamalar
 arasında değil, tek tek **pencereler** arasında geçiş yapar.
 
-*Sekme is a window switcher for macOS: ⌘ + Tab cycles through individual windows,
-with previews, most recently used first. The interface is in Turkish.*
+*Sekme is a window switcher for macOS: ⌘ + Tab (or ⌥ / ⌃ + Tab, your choice) cycles
+through individual windows, with previews, most recently used first. The interface
+is in Turkish.*
 
 ## Kurulum
 
@@ -32,8 +33,8 @@ tuşları hiçbir uygulamaya iletmez; bu sırada ⌘ + Tab macOS'in kendi uygula
 değiştiricisini açar.
 
 Sekme açıkken ⌘ + Tab, macOS'in uygulama değiştiricisi yerine Sekme'yi açar.
-Sekme'den çıkınca eski davranış geri gelir. AltTab da ⌘ + Tab'a ayarlıysa birini
-kapatın.
+Sekme'den çıkınca veya menüden ⌘'u kapatınca eski davranış geri gelir. AltTab da
+aynı kısayola ayarlıysa birini kapatın.
 
 ## Kısayollar
 
@@ -53,6 +54,18 @@ yanadır, ⌘ + Tab'a bir kez basmak son iki pencere arasında gidip gelir.
 
 ⌘ + Tab'ın üstündeki tuş, macOS'in kendi pencere kısayolunun yerini alır;
 istemezseniz menü çubuğundaki Sekme menüsünden kapatın.
+
+### Kısayol tuşunu değiştirme
+
+Menü çubuğundaki Sekme menüsünden ⌘ Command, ⌥ Option ve ⌃ Control arasından
+seçin. Birden fazlası aynı anda açık olabilir; örneğin iki klavyede farklı tuşlar
+kullanabilirsiniz. Yukarıdaki tabloda ⌘ yerine seçtiğiniz tuş geçer.
+
+- ⌃ + Tab'ı seçerseniz tarayıcılarda ve sekmeli diğer uygulamalarda sekme
+  değiştiren ⌃ + Tab çalışmaz.
+- ⌥ + Tab'ın üstündeki tuş yazı yazdığı için (Türkçe Q'da `<` veya `|`) paneli açmaz.
+- Sistem Ayarları → Klavye → Değiştirici Tuşlar'da tuşların yerini değiştirdiyseniz
+  Sekme, klavyenin üstünde yazanı değil macOS'in gördüğü tuşu kullanır.
 
 ## Gizlilik
 

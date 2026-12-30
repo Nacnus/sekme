@@ -1,4 +1,4 @@
-//! Sekme: macOS için pencere önizlemeli ⌘+Tab değiştirici.
+//! Sekme: macOS için önizlemeli, kısayolu seçilebilen pencere değiştirici.
 
 mod app;
 mod hotkey;

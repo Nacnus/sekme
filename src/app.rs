@@ -35,14 +35,14 @@ use objc2_foundation::{
     NSUserDefaults, ns_string,
 };
 
-use crate::hotkey::{self, Command};
+use crate::hotkey::{self, Command, modifier};
 use crate::layout;
 use crate::recency::Recency;
 use crate::thumbs;
 use crate::view::{SwitcherView, Tile};
 use crate::windows::{self, Current, Window};
 
-/// Hızlı bir ⌘+Tab dokunuşunda panel hiç yanıp sönmesin.
+/// Hızlı bir kısayol dokunuşunda panel hiç yanıp sönmesin.
 const SHOW_DELAY: Duration = Duration::from_millis(100);
 const SCREEN_FRACTION: f64 = 0.9;
 /// Kapatılan pencerenin listeden düşmesi için tanınan süre. Sonrasında hâlâ
@@ -149,7 +149,7 @@ pub fn clicked(i: usize) {
     });
 }
 
-/// Paneli açık bırakıp pencereyi kapatır; ⌘ basılı kaldıkça sıradakiler de kapatılabilir.
+/// Paneli açık bırakıp pencereyi kapatır; kısayol tuşu basılı kaldıkça sıradakiler de kapatılabilir.
 pub fn close_clicked(i: usize) {
     with(|c| {
         c.select(|_| i);
@@ -435,7 +435,7 @@ fn screen() -> Option<Retained<NSScreen>> {
     NSScreen::mainScreen(MainThreadMarker::new()?)
 }
 
-/// Tuşun, etkin klavye düzeninde ⌘ olmadan ürettiği harf (Q ve F klavye için aynı).
+/// Tuşun, etkin klavye düzeninde tek başına ürettiği harf (Q ve F klavye için aynı).
 fn typed_letter(code: u16) -> Option<String> {
     let event = NSEvent::eventWithCGEvent(&*CGEvent::new_keyboard_event(None, code, true)?)?;
     let typed = event.charactersByApplyingModifiers(NSEventModifierFlags::empty())?;
@@ -443,6 +443,13 @@ fn typed_letter(code: u16) -> Option<String> {
 }
 
 const SAME_APP_KEY: &str = "SameAppShortcut";
+const MODIFIERS_KEY: &str = "ShortcutModifiers";
+
+/// Kümedeki tuşların simgeleri: "⌘", "⌘ / ⌥".
+fn symbols(set: u8) -> String {
+    let chosen = modifier::ALL.iter().filter(|(m, ..)| set & m != 0);
+    chosen.map(|(_, symbol, _)| *symbol).collect::<Vec<_>>().join(" / ")
+}
 
 define_class!(
     // SAFETY: NSObject'in alt sınıflar için ek koşulu yok; Drop uygulanmıyor.
@@ -481,6 +488,14 @@ define_class!(
             open_settings("Privacy_ScreenCapture");
         }
 
+        #[unsafe(method(toggleModifier:))]
+        fn toggle_modifier(&self, item: &NSMenuItem) {
+            let set = modifier::toggled(hotkey::MODIFIERS.load(SeqCst), item.tag() as u8);
+            hotkey::MODIFIERS.store(set, SeqCst);
+            NSUserDefaults::standardUserDefaults()
+                .setInteger_forKey(set.into(), &NSString::from_str(MODIFIERS_KEY));
+        }
+
         #[unsafe(method(toggleSameApp:))]
         fn toggle_same_app(&self, _: Option<&AnyObject>) {
             let on = !hotkey::SAME_APP_ENABLED.load(SeqCst);
@@ -500,6 +515,8 @@ impl Delegate {
         // Kullanıcı menüden kapatmadıkça açık.
         let same_app = defaults.objectForKey(&key).is_none() || defaults.boolForKey(&key);
         hotkey::SAME_APP_ENABLED.store(same_app, SeqCst);
+        let saved = defaults.integerForKey(&NSString::from_str(MODIFIERS_KEY));
+        hotkey::MODIFIERS.store(modifier::from_saved(saved), SeqCst);
         self.add_status_item(mtm);
         watch_workspace();
 
@@ -523,7 +540,7 @@ impl Delegate {
             } else if trusted {
                 hotkey::ensure_running();
             }
-            // ⌘'in bırakıldığı kaçırıldıysa panel açık kalmasın. Olay hâlâ yolda
+            // Kısayol tuşunun bırakıldığı kaçırıldıysa panel açık kalmasın. Olay hâlâ yolda
             // olabilir; bu yüzden ancak iki denetimde üst üste görülürse kapatılır.
             let stale = hotkey::stale_session();
             if suspect.replace(stale) == stale
@@ -545,7 +562,7 @@ impl Delegate {
             );
             match icon {
                 Some(icon) => button.setImage(Some(&icon)),
-                None => button.setTitle(ns_string!("⌘⇥")),
+                None => button.setTitle(ns_string!("⇥")),
             }
         }
         let menu = NSMenu::new(mtm);
@@ -574,8 +591,13 @@ impl Delegate {
             item
         };
 
+        let check = |item: &NSMenuItem, on| {
+            item.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+        };
+        let set = hotkey::MODIFIERS.load(SeqCst);
+
         menu.removeAllItems();
-        add("Sekme: pencereler için ⌘+Tab", None, "");
+        add(&format!("Sekme: pencereler için {} + Tab", symbols(set)), None, "");
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         if !unsafe { AXIsProcessTrusted() } {
             add_own("⚠️ Erişilebilirlik izni ver (gerekli)…", sel!(askAccessibility:));
@@ -583,15 +605,28 @@ impl Delegate {
         if !CGPreflightScreenCaptureAccess() {
             add_own("⚠️ Ekran Kaydı izni ver (önizlemeler için)…", sel!(askScreenRecording:));
         }
-        let same_app = add_own(
-            "⌘ + Tab'ın üstündeki tuş: aynı uygulamanın pencereleri",
-            sel!(toggleSameApp:),
-        );
-        same_app.setState(if hotkey::SAME_APP_ENABLED.load(SeqCst) {
-            NSControlStateValueOn
-        } else {
-            NSControlStateValueOff
-        });
+        add("Kısayol tuşu (birden fazla seçilebilir):", None, "");
+        for (m, symbol, name) in modifier::ALL {
+            let title = format!("{symbol} {name} + Tab");
+            // Son kalan tuş kapatılamaz; menüde soluk görünür.
+            let item = if set == m {
+                add(&title, None, "")
+            } else {
+                add_own(&title, sel!(toggleModifier:))
+            };
+            item.setTag(m.into());
+            item.setIndentationLevel(1);
+            check(&item, set & m != 0);
+        }
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let same_app = match modifier::for_same_app(set) {
+            0 => add("Tab'ın üstündeki tuş: ⌥ ile kullanılamaz, yazı yazar", None, ""),
+            usable => add_own(
+                &format!("{} + Tab'ın üstündeki tuş: aynı uygulamanın pencereleri", symbols(usable)),
+                sel!(toggleSameApp:),
+            ),
+        };
+        check(&same_app, modifier::for_same_app(set) != 0 && hotkey::SAME_APP_ENABLED.load(SeqCst));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         add("Sekme'den Çık", Some(sel!(terminate:)), "q");
     }

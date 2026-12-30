@@ -9,8 +9,8 @@ SEKME: İLK AÇILIŞ
 3. İstendiğinde Erişilebilirlik iznini verin (gerekli). Pencere önizlemeleri
    için Ekran Kaydı iznini de verebilirsiniz (isteğe bağlı).
 
-Artık Command + Tab pencereler arasında geçer. Sekme'nin Dock simgesi yoktur;
-menü çubuğunda durur.
+Artık Command + Tab pencereler arasında geçer; tuşu Sekme menüsünden Option veya
+Control yapabilirsiniz. Sekme'nin Dock simgesi yoktur; menü çubuğunda durur.
 
 
 SEKME: FIRST LAUNCH
@@ -19,3 +19,6 @@ SEKME: FIRST LAUNCH
 2. macOS will say it cannot verify the developer. Click Done, then go to
    System Settings > Privacy & Security and click "Open Anyway" (first time only).
 3. Grant Accessibility (required) and Screen Recording (optional, for previews).
+
+Command + Tab now switches between windows; you can change the key to Option or
+Control in the Sekme menu in the menu bar.
